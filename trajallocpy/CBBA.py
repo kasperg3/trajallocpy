@@ -1,356 +1,171 @@
-import copy
-import itertools
+"""Consensus-Based Bundle Algorithm (CBBA) for trajectory tasks.
+
+After Choi, Brunet & How, "Consensus-Based Decentralized Auctions for Robust
+Task Allocation" (IEEE T-RO, 2009). Bids are the marginal gain in
+time-discounted reward of inserting a task (in its best position and
+direction) into the agent's path. Bids are warped to be non-increasing along
+the bundle, which makes the score function diminishing-marginal-gain and
+guarantees convergence.
+"""
+
 import multiprocessing
-import random
-from typing import List
 
 import numpy as np
 
-from trajallocpy import Agent
-from trajallocpy.Task import TrajectoryTask
+from trajallocpy.Agent import EPSILON, AllocationAgent, BundleResult
 
-EPSILON = np.finfo(float).eps
-import time
+__all__ = ["BundleResult", "agent"]
 
 
-class BundleResult:
-    # CBBA.agent
-    def __init__(self, agent):
-        self.bundle = agent.bundle
-        self.path = agent.path
-        self.winning_agents = agent.winning_agents
-        self.winning_bids = agent.winning_bids
-        self.timestamps = agent.timestamps
-        self.id = agent.id
-
-
-class agent:
-    def __init__(
-        self,
-        state,
-        id,
-        environment=None,
-        number_of_agents=None,
-        capacity=None,
-        tasks=None,
-        color=None,
-        point_estimation=False,
-    ):
-        self.environment = environment
-        self.tasks = copy.deepcopy(tasks)
-        self.task_num = len(tasks)
-        self.use_single_point_estimation = point_estimation
-        if color is None:
-            self.color = (
-                random.uniform(0, 1),
-                random.uniform(0, 1),
-                random.uniform(0, 1),
-            )
-        else:
-            self.color = color
-
-        # TODO this should be configurable
-        self.max_velocity = 3
-        self.max_acceleration = 1
-
-        # Agent ID
-        self.id = id
-
-        # Local Winning Agent List
-        self.winning_agents = np.ones(self.task_num, dtype=np.int8) * self.id
-        # Local Winning Bid List
-        self.winning_bids = np.array([0 for _ in range(self.task_num)], dtype=np.float64)
-        # Bundle
-        self.bundle = []
-        # Path
-        self.path = []
-        # times: List of time in seconds to each task in the path
-        self.times = []
-        # Maximum task capacity
-        if capacity is None:
-            raise Exception("Error: agent capacity cannot be None")
-        else:
-            self.capacity = capacity
-
-        # Local Clock
-        self.time_step = time.monotonic()
-        # Time Stamp List
-        self.timestamps = {a: self.time_step for a in range(number_of_agents)}
-
-        # initialize state
-        if state is None:
-            raise Exception("ERROR: Initial state cannot be None")
-        else:
-            self.state = state.coords[0]
-        # socre function parameters
-        self.Lambda = 0.99
-
-        self.availability_time = 0
-
-        self.removal_list = np.zeros(self.task_num, dtype=np.int8)
-        self.removal_threshold = 5
-
-    def update_bundle_result(self, state: BundleResult):
-        if self.id == state.id:
-            self.bundle = state.bundle
-            self.path = state.path
-            self.winning_agents = state.winning_agents
-            self.winning_bids = state.winning_bids
-
-    def add_tasks(self, tasks):
-        self.tasks.extend(tasks)
-
-    def getPathTasks(self) -> List[TrajectoryTask]:
-        return self.tasks[self.path]
-
-    def send_message(self):
-        return self.winning_bids.tolist(), self.winning_agents.tolist(), self.timestamps
-
-    # def receive_message(self, Y):
-    #     self.Y = Y
-
+class agent(AllocationAgent):
     def getCij(self):
+        """Best marginal gain of every task, with its position, direction and start time.
+
+        Returns ``(best_pos, c, reverse, best_time)``; ``c[j]`` is ``-inf`` for tasks
+        that are in the bundle or cannot be inserted feasibly.
         """
-        Returns the cost list c_ij for agent i where the position n results in the greatest reward
-        """
-        # Calculate Sp_i
-        S_p = Agent.calculatePathReward(self.state, self.getPathTasks(), self.environment, self.capacity, self.Lambda)
-        # init
+        prefix = self.prefix_states()
+        base_reward = prefix[-1].reward
         best_pos = np.zeros(self.task_num, dtype=int)
         c = np.full(self.task_num, -np.inf)
-        reverse = np.zeros(self.task_num)
+        reverse = np.zeros(self.task_num, dtype=bool)
         best_time = np.zeros(self.task_num)
-        # Collect the tasks which should be considered for planning
-        ignore_tasks = [key for key, value in enumerate(self.removal_list) if value > self.removal_threshold]
-        tasks_to_check = set(range(len(self.tasks))).difference(self.bundle).difference(ignore_tasks)
 
-        for n, j in itertools.product(range(len(self.path) + 1), tasks_to_check):
-            S_pj, should_be_reversed, time, feasible = Agent.calculatePathRewardWithNewTask(
-                j, n, self.state, self.tasks, self.path, self.environment, self.Lambda, self.capacity, self.use_single_point_estimation
-            )
-            if not feasible:  # hard time-window violation: never select this insertion
-                continue
-            c_ijn = S_pj - S_p
-            if c_ijn > c[j]:
-                c[j] = c_ijn  # Store the cost
-                best_pos[j] = n
-                reverse[j] = should_be_reversed
-                best_time[j] = time
+        for j in self.candidate_tasks():
+            for n in range(len(self.path) + 1):
+                for rev in self.orientations(j):
+                    evaluation = self.evaluate_insertion(prefix, n, j, rev)
+                    if not evaluation.feasible:  # deadline or capacity violated
+                        continue
+                    gain = evaluation.reward - base_reward
+                    if gain > c[j]:
+                        c[j] = gain
+                        best_pos[j] = n
+                        reverse[j] = rev
+                        best_time[j] = evaluation.start
+        return best_pos, c, reverse, best_time
 
-        return (best_pos, c, reverse, best_time)
-
-    def can_aquire_more_tasks(self):
-        return bool(len(self.times) == 0 or self.times[-1] < self.capacity)
-
-    def build_bundle(self, queue: multiprocessing.Queue = None):
-        # DMG warp: bids must be non-increasing along the bundle so that the
-        # scoring is a diminishing-marginal-gain function (Choi et al. 2009),
-        # which is what guarantees CBBA convergence and the 50%-optimality bound.
+    def build_bundle(self, queue: "multiprocessing.Queue | None" = None):
+        # Bids must be non-increasing along the bundle (diminishing marginal gain),
+        # so every bid is capped by the previous one.
         last_bid = self.winning_bids[self.bundle[-1]] if self.bundle else np.inf
-        while self.can_aquire_more_tasks():
-            best_pos, c, reverse, best_time = self.getCij()
-            D1 = c - self.winning_bids > EPSILON
-            D2 = abs(c - self.winning_bids) <= EPSILON
-            h = D1 | (D2 & (self.id < self.winning_agents))
-            if sum(h) == 0:  # No valid task
+        while True:
+            best_pos, c, reverse, _ = self.getCij()
+            bids = np.minimum(c, last_bid)
+            outbids = bids - self.winning_bids > EPSILON
+            ties = (np.abs(bids - self.winning_bids) <= EPSILON) & (self.id < self.winning_agents)
+            h = (outbids | ties) & np.isfinite(c) & (bids > 0)
+            if not h.any():
                 break
+            J = int(np.argmax(np.where(h, c, -np.inf)))
 
-            c[~h] = 0
-            J_i = np.argmax(c)
-            n_J = best_pos[J_i]
+            self.reversed[J] = reverse[J]
+            self.bundle.append(J)
+            self.path.insert(int(best_pos[J]), J)
+            self.winning_bids[J] = bids[J]
+            self.winning_agents[J] = self.id
+            self.on_bid(J)
+            last_bid = bids[J]
+        self.refresh_times()
 
-            # reverse the task with max reward if necesarry
-            if reverse[J_i]:
-                self.tasks[J_i].reverse()
-
-            # Check for capacity before adding the task
-            potential_path = self.path[:]
-            potential_path.insert(n_J, J_i)
-            potential_capacity = Agent.getTotalTravelCost(self.state, [self.tasks[i] for i in potential_path], self.environment)
-            if potential_capacity > self.capacity:
-                break
-
-            self.bundle.append(J_i)
-            self.path.insert(n_J, J_i)
-            self.times = Agent.getArrivalTimes(self.state, self.getPathTasks(), self.environment)
-
-            warped_bid = min(c[J_i], last_bid)
-            self.winning_bids[J_i] = warped_bid
-            self.winning_agents[J_i] = self.id
-            last_bid = warped_bid
+        result = BundleResult(self)
         if queue is not None:
-            queue.put(BundleResult(self))
-        else:
-            return BundleResult(self)
+            queue.put(result)
+        return result
+
+    def on_bid(self, j):
+        """Hook called when the agent bids on task ``j``."""
+
+    # --- consensus
 
     def update_task(self, messages):
-        id_list = list(messages.keys())
+        """Merge the winning bids/agents/timestamps of the neighbors (CBBA decision rules).
 
-        # Update timestamp list for the agent which has sent a message
-        time_now = time.monotonic()
-        for id in list(self.timestamps.keys()):
-            if id in id_list:
-                self.timestamps[id] = time_now
-            else:
-                s_list = []
-                # for all agent ids in the message find the latest timestamp
-                for neighbor_id in id_list:
-                    s_list.append(messages[neighbor_id][2][id])
-                if len(s_list) > 0:
-                    self.timestamps[id] = max(s_list)
-
-        self.time_step += 1
+        ``messages`` maps the neighbor id to ``(winning_bids, winning_agents, timestamps)``.
+        Returns the number of tasks this agent lost from its bundle.
+        """
+        # The rules compare the neighbors' timestamps with this agent's timestamps from
+        # before this exchange; they are merged afterwards
+        s_i = dict(self.timestamps)
+        i = self.id
         conflicts = 0
-        # Update Process
         for j in range(self.task_num):
-            for k in id_list:
-                y_k = messages[k][0]
-                z_k = messages[k][1]
-                s_k = messages[k][2]
-                i = self.id
+            for k, (y_k, z_k, s_k) in messages.items():
+                z_kj, y_kj = z_k[j], y_k[j]
+                z_ij, y_ij = self.winning_agents[j], self.winning_bids[j]
 
-                z_ij = self.winning_agents[j]
-                z_kj = z_k[j]
-                y_kj = y_k[j]
-                y_ij = self.winning_bids[j]
-                # Rule Based Update
-                # Rule 1~4
-                if z_kj == k:
-                    # Rule 1
-                    if z_ij == self.id:
-                        if y_kj > y_ij:
-                            conflicts += self.__update(j, y_kj, z_kj)
-                        elif abs(y_kj - y_ij) < EPSILON:  # Tie Breaker
-                            if k < self.id:
-                                conflicts += self.__update(j, y_kj, z_kj)
-                        else:
-                            self.__leave()
-                    # Rule 2
-                    elif z_ij == k:
-                        conflicts += self.__update(j, y_kj, z_kj)
-                    # Rule 3
-                    elif z_ij != -1:
-                        m = z_ij
-                        if (
-                            (s_k[m] > self.timestamps[m]) or (y_kj > y_ij) or (abs(y_kj - y_ij) < EPSILON and k < self.id)
-                        ):  # Combine conditions using logical or
-                            conflicts += self.__update(j, y_kj, z_kj)
-                    # Rule 4
-                    elif z_ij == -1:
-                        conflicts += self.__update(j, y_kj, z_kj)
-                    else:
-                        raise Exception("Error while updating")
-                # Rule 5~8
-                elif z_kj == i:
-                    # Rule 5
+                def newer(m, s_k=s_k):
+                    return s_k.get(m, 0.0) > s_i.get(m, 0.0)
+
+                higher = y_kj > y_ij + EPSILON
+                tie = abs(y_kj - y_ij) <= EPSILON
+
+                if z_kj == k:  # k thinks k wins
                     if z_ij == i:
-                        self.__leave()
-                    # Rule 6
+                        if higher or (tie and k < i):
+                            conflicts += self._update(j, y_kj, z_kj)
                     elif z_ij == k:
-                        conflicts += self.__reset(j)
-                    # Rule 7
+                        conflicts += self._update(j, y_kj, z_kj)
                     elif z_ij != -1:
                         m = z_ij
-                        if s_k[m] > self.timestamps[m]:
-                            conflicts += self.__reset(j)
-                    # Rule 8
-                    elif z_ij == -1:
-                        self.__leave()
+                        if newer(m) or higher or (tie and k < m):
+                            conflicts += self._update(j, y_kj, z_kj)
                     else:
-                        raise Exception("Error while updating")
-                # Rule 9~13
-                elif z_kj != -1:
+                        conflicts += self._update(j, y_kj, z_kj)
+                elif z_kj == i:  # k thinks i wins
+                    if z_ij == k:
+                        conflicts += self._reset(j)
+                    elif z_ij not in (i, -1) and newer(z_ij):
+                        conflicts += self._reset(j)
+                elif z_kj != -1:  # k thinks m wins
                     m = z_kj
-                    # Rule 9
                     if z_ij == i:
-                        if (s_k[m] >= self.timestamps[m]) and ((y_kj > y_ij) or (abs(y_kj - y_ij) < EPSILON and m < self.id)):
-                            conflicts += self.__update(j, y_kj, z_kj)
-                    # Rule 10
+                        if newer(m) and (higher or (tie and m < i)):
+                            conflicts += self._update(j, y_kj, z_kj)
                     elif z_ij == k:
-                        if s_k[m] > self.timestamps[m]:
-                            conflicts += self.__update(j, y_kj, z_kj)
-                        else:
-                            self.__reset(j)
-                    # Rule 11
+                        conflicts += self._update(j, y_kj, z_kj) if newer(m) else self._reset(j)
                     elif z_ij == m:
-                        if s_k[m] > self.timestamps[m]:
-                            conflicts += self.__update(j, y_kj, z_kj)
-                    # Rule 12
+                        if newer(m):
+                            conflicts += self._update(j, y_kj, z_kj)
                     elif z_ij != -1:
                         n = z_ij
-                        if (
-                            (s_k[m] > self.timestamps[m])
-                            and (s_k[n] > self.timestamps[n])
-                            or (s_k[m] > self.timestamps[m])
-                            and (y_kj > y_ij)
-                            or (s_k[m] > self.timestamps[m])
-                            and (abs(y_kj - y_ij) < EPSILON and m < n)
-                            or (s_k[n] > self.timestamps[n])
-                            and (self.timestamps[m] > s_k[m])
-                        ):
-                            conflicts += self.__update(j, y_kj, z_kj)
-                    # Rule 13
-                    elif z_ij == -1:
-                        if s_k[m] > self.timestamps[m]:
-                            conflicts += self.__update(j, y_kj, z_kj)
-                    else:
-                        raise Exception("Error while updating")
-                # Rule 14~17
-                elif z_kj == -1:
-                    # Rule 14
-                    if z_ij == i:
-                        self.__leave()
-                    # Rule 15
-                    elif z_ij == k:
-                        conflicts += self.__update(j, y_kj, z_kj)
-                    # Rule 16
-                    elif z_ij != -1:
-                        m = z_ij
-                        if s_k[m] > self.timestamps[m]:
-                            conflicts += self.__update(j, y_kj, z_kj)
-                    # Rule 17
-                    elif z_ij == -1:
-                        self.__leave()
-                    else:
-                        raise Exception("Error while updating")
-                else:
-                    raise Exception("Error while updating")
+                        if (newer(m) and newer(n)) or (newer(m) and (higher or (tie and m < n))):
+                            conflicts += self._update(j, y_kj, z_kj)
+                        elif newer(n) and s_i.get(m, 0.0) > s_k.get(m, 0.0):
+                            conflicts += self._reset(j)
+                    elif newer(m):
+                        conflicts += self._update(j, y_kj, z_kj)
+                else:  # k thinks nobody wins
+                    if z_ij == k:
+                        conflicts += self._update(j, y_kj, z_kj)
+                    elif z_ij not in (i, -1) and newer(z_ij):
+                        conflicts += self._update(j, y_kj, z_kj)
+        self.update_timestamps(messages)
+        if conflicts:
+            self.refresh_times()
         return conflicts
 
-    def __update_path(self, task):
+    def _release_from(self, task):
+        """Release ``task`` and every task added to the bundle after it."""
         if task not in self.bundle:
             return 0
         index = self.bundle.index(task)
-        b_retry = self.bundle[index + 1 :]
-        for idx in b_retry:
-            self.winning_bids[idx] = 0
+        released = self.bundle[index:]
+        for idx in released[1:]:
+            self.winning_bids[idx] = self.initial_bid
             self.winning_agents[idx] = -1
-
-        self.removal_list[task] = self.removal_list[task] + 1
-        self.path = [num for num in self.path if num not in self.bundle[index:]]
+        self.removal_list[task] += 1
+        released_set = set(released)
+        self.path = [t for t in self.path if t not in released_set]
         self.bundle = self.bundle[:index]
-        self.times = self.times[:index]
         return 1
 
-    def __update(self, j, y_kj, z_kj):
-        """
-        Update values
-        """
+    def _update(self, j, y_kj, z_kj):
         self.winning_bids[j] = y_kj
         self.winning_agents[j] = z_kj
-        return self.__update_path(j)
+        return self._release_from(j)
 
-    def __reset(self, j):
-        """
-        Reset values
-        """
-        self.winning_bids[j] = 0
-        self.winning_agents[j] = -1  # -1 means "none"
-        return self.__update_path(j)
-
-    def __leave(self):
-        """
-        Do nothing
-        """
-        pass
-        pass
+    def _reset(self, j):
+        self.winning_bids[j] = self.initial_bid
+        self.winning_agents[j] = -1
+        return self._release_from(j)

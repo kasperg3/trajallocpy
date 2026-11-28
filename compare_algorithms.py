@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Benchmark trajectory-CBBA against the Performance Impact (PI) baseline.
+"""Benchmark trajectory-CBBA and ACBBA against the Performance Impact (PI) baseline.
 
 Runs both algorithms on the same coverage problem under three time-window
 regimes: no windows, all tasks windowed, and a mix. Reports cost, makespan,
@@ -72,15 +72,15 @@ def run(algorithm: str, window_mode: str, n_agents=3, capacity=2000):
 if __name__ == "__main__":
     rows = []
     for window_mode in ("none", "all", "mixed"):
-        for algorithm in ("CBBA", "PI"):
+        for algorithm in ("CBBA", "PI", "ACBBA"):
             rows.append(run(algorithm, window_mode))
 
-    hdr = f"{'algo':<5} {'windows':<7} {'cost':>9} {'makespan':>9} {'reward':>9} {'iters':>6} {'time(s)':>8} {'alloc':>6} {'tw_viol':>8}"
+    hdr = f"{'algo':<6} {'windows':<7} {'cost':>9} {'makespan':>9} {'reward':>9} {'iters':>6} {'time(s)':>8} {'alloc':>6} {'tw_viol':>8}"
     print("\n" + hdr)
     print("-" * len(hdr))
     for r in rows:
         print(
-            f"{r['algorithm']:<5} {r['windows']:<7} {r['total_cost']:>9.1f} {r['makespan']:>9.1f} "
+            f"{r['algorithm']:<6} {r['windows']:<7} {r['total_cost']:>9.1f} {r['makespan']:>9.1f} "
             f"{r['reward']:>9.1f} {r['iterations']:>6d} {r['time_s']:>8.3f} {r['allocated']:>6d} {r['tw_violations']:>8d}"
         )
 
