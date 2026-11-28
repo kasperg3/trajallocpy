@@ -1,4 +1,3 @@
-import copy
 import json
 import multiprocessing
 import threading
@@ -30,7 +29,7 @@ class Runner:
             self.robot_list[agent.id] = agent_cls(
                 id=agent.id,
                 state=shapely.Point(agent.position),
-                environment=copy.deepcopy(self.coverage_problem.environment),
+                environment=self.coverage_problem.environment,
                 tasks=np.array(self.coverage_problem.getTasks()),
                 capacity=agent.capacity,
                 number_of_agents=len(agents),
@@ -38,6 +37,15 @@ class Runner:
             )
         self.communication_graph = np.ones((len(agents), len(agents)))
         self.plot = enable_plotting
+
+        # Compute every distance the allocation needs (agent start -> task endpoint, endpoint -> endpoint)
+        # in a single batched query instead of one shortest path search per pair
+        environment = self.coverage_problem.environment
+        if environment is not None:
+            key_points = [robot.state for robot in self.robot_list.values()]
+            for task in self.coverage_problem.getTasks():
+                key_points.extend((task.start, task.end))
+            environment.precompute(key_points)
 
         # Results
         self.routes = {}

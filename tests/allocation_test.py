@@ -134,3 +134,53 @@ def test_unreachable_windowed_task_is_left_unassigned():
 
 if __name__ == "__main__":
     pytest.main(["-v", "-x", "tests/allocation_test.py"])
+
+
+# --- Obstacle-aware distances (extremitypathfinder) -----------------------------
+
+
+def _wall_environment():
+    from trajallocpy.Environment import TravelEnvironment
+
+    boundary = shapely.geometry.Polygon([(0, 0), (10, 0), (10, 10), (0, 10)])
+    wall = shapely.geometry.MultiPolygon([shapely.geometry.Polygon([(4, 2), (6, 2), (6, 10), (4, 10)])])
+    return TravelEnvironment(boundary, wall)
+
+
+def test_environment_routes_around_obstacles():
+    env = _wall_environment()
+    start, goal = (2.0, 5.0), (8.0, 5.0)
+    expected = math.dist(start, (4, 2)) + 2 + math.dist((6, 2), goal)
+    assert env.distance(start, goal) == pytest.approx(expected)
+    assert env.distance(start, goal) > math.dist(start, goal)
+    path = env.path(start, goal)
+    assert path[0] == start
+    assert path[-1] == goal
+
+
+def test_environment_precompute_matches_single_queries():
+    env = _wall_environment()
+    points = [(1.0, 1.0), (2.0, 8.0), (8.0, 8.0), (9.0, 1.0)]
+    env.precompute(points)
+    single = _wall_environment()
+    for a in points:
+        for b in points:
+            assert env.distance(a, b) == pytest.approx(single.distance(a, b))
+
+
+def test_environment_off_map_points_fall_back_to_euclidean():
+    env = _wall_environment()
+    inside_wall = (5.0, 5.0)
+    with pytest.warns(UserWarning, match="outside the search area or inside a restricted area"):
+        env.precompute([(1.0, 1.0), inside_wall])
+    assert env.distance((1.0, 1.0), inside_wall) == pytest.approx(math.dist((1.0, 1.0), inside_wall))
+
+
+def test_coverage_problem_uses_obstacle_aware_distances():
+    cp, agents, _ = _make_problem("none")
+    assert cp.environment is not None
+    # straight line from (10, 30) to (50, 30) is blocked by the obstacle [20, 40] x [20, 40]
+    assert Agent.getDistance((10.0, 30.0), (50.0, 30.0), cp.environment) > 40.0
+    runner = Experiment.Runner(coverage_problem=cp, enable_plotting=False, agents=agents)
+    # all agents share one environment instead of a copy each
+    assert len({id(r.environment) for r in runner.robot_list.values()}) == 1

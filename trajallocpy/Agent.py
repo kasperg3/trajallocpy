@@ -44,18 +44,11 @@ def distanceToCost(dist, max_velocity=5, max_acceleration=2):
 
 @cache
 def getDistance(start, end, environment=None):
-    # TODO this is a temporary fix for improving the performance of the code
-    dist = [(a - b) ** 2 for a, b in zip(start, end)]
-    dist = math.sqrt(sum(dist))
-    return dist
-    # If there is no environment defined, use euclidean
+    # Without an environment the agents travel in a straight line
     if environment is None:
         # This is a optimised way of calculating euclidean distance: https://stackoverflow.com/questions/37794849/efficient-and-precise-calculation-of-the-euclidean-distance
-        dist = [(a - b) ** 2 for a, b in zip(start, end)]
-        dist = math.sqrt(sum(dist))
-    else:
-        path, dist = environment.find_shortest_path(start, end, free_space_after=False, verify=False)
-    return dist
+        return math.sqrt(sum((a - b) ** 2 for a, b in zip(start, end)))
+    return environment.distance(start, end)
 
 
 def getTravelPath(position, assigned_tasks, environment):
@@ -66,7 +59,7 @@ def getTravelPath(position, assigned_tasks, environment):
         if environment is None:
             path = [position, assigned_tasks[0].start]
         else:
-            path, dist = environment.find_shortest_path(position, assigned_tasks[0].start, free_space_after=False, verify=False)
+            path = environment.path(position, assigned_tasks[0].start)
         full_path.extend(path)
         for i in range(len(assigned_tasks) - 1):
             full_path.extend(assigned_tasks[i].trajectory.coords)
@@ -74,7 +67,7 @@ def getTravelPath(position, assigned_tasks, environment):
             if environment is None:
                 path = [assigned_tasks[i].end, assigned_tasks[i + 1].start]
             else:
-                path, dist = environment.find_shortest_path(assigned_tasks[i].end, assigned_tasks[i + 1].start, free_space_after=False, verify=False)
+                path = environment.path(assigned_tasks[i].end, assigned_tasks[i + 1].start)
             full_path.extend(path)
             task_paths.append(assigned_tasks[i].trajectory.coords)
             travel_paths.append(path)

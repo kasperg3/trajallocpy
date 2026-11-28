@@ -12,11 +12,11 @@ setup(
     classifiers=[
         "Development Status :: 4 - Beta",
         "License :: OSI Approved :: MIT License",
-        "Programming Language :: Python :: 3.10",
-        "Programming Language :: Python :: 3.11",
+        "Programming Language :: Python :: 3.12",
+        "Programming Language :: Python :: 3.13",
     ],
     packages=find_packages(),
-    python_requires=">=3.10",
+    python_requires=">=3.12",
     install_requires=[
         "numpy",
         "shapely",
@@ -24,7 +24,7 @@ setup(
         "scipy",
         "networkx",
         "matplotlib",
-        "extremitypathfinder[numba]",
+        "extremitypathfinder[numba,shapely]>=4,<5",
     ],
     extras_require={"test": ["pytest"]},
 )

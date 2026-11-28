@@ -4,4 +4,4 @@ geojson
 scipy
 networkx
 matplotlib
-extremitypathfinder[numba]
+extremitypathfinder[numba,shapely]>=4,<5

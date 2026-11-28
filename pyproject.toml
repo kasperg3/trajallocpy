@@ -11,12 +11,21 @@ readme = "README.md"
 authors = [
     { name = "Kasper Rømer Grøntved", email = "kaspergrontved@gmail.com" },
 ]
-requires-python = ">=3.10"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy",
+    "shapely",
+    "geojson",
+    "scipy",
+    "networkx",
+    "matplotlib",
+    "extremitypathfinder[numba,shapely]>=4,<5",
+]
 classifiers = [
     "Development Status :: 4 - Beta",
     "License :: OSI Approved :: MIT License",
-    "Programming Language :: Python :: 3.10",
-    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
 ]
 
 [tool.ruff]
