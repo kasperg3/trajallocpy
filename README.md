@@ -12,15 +12,16 @@
   <img src="https://github.com/kasperg3/trajallocpy/blob/e635b71b0950f02abd04f8221ceec85ef949c46d/.assets/trajectory_allocation.gif" />
 </p>
 
-**TrajAllocPy** is a Python library for decentralized multi-robot task allocation using the **Consensus Based Bundle Algorithm (CBBA)**. It's designed for area coverage problems where multiple robots need to efficiently distribute and execute trajectory-based tasks while avoiding obstacles.
+**TrajAllocPy** is a Python library for decentralized multi-robot task allocation using the **Consensus Based Bundle Algorithm (CBBA)**, its asynchronous variant **ACBBA**, and the **Performance Impact (PI)** algorithm. It's designed for area coverage problems where multiple robots need to efficiently distribute and execute trajectory-based tasks while avoiding obstacles.
 
 ## 🚀 Key Features
 
-- **Decentralized Algorithm**: Uses CBBA for distributed task allocation without central coordination
-- **Obstacle Avoidance**: Built-in support for complex environments with obstacles
+- **Decentralized Algorithms**: CBBA, ACBBA and PI for distributed task allocation without central coordination, over any communication graph
+- **Obstacle Avoidance**: Shortest collision-free travel distances around restricted areas (via [extremitypathfinder](https://github.com/jannikmi/extremitypathfinder))
+- **Time Windows**: Earliest start times and hard deadlines per task
 - **Trajectory Tasks**: Handles line-segment based coverage tasks (e.g., search patterns, surveillance routes)
-- **Visualization**: Real-time plotting of robot paths and task allocation
-- **Flexible Configuration**: Customizable robot capacities, velocities, and task rewards
+- **Visualization**: Plotting of the robot routes and the task allocation
+- **Flexible Configuration**: Customizable robot capacities, velocities, accelerations and task rewards
 - **GeoJSON Support**: Load real-world environments from GeoJSON files
 
 ## 📦 Installation
@@ -81,12 +82,13 @@ agents = [
 # Run the experiment
 experiment = Experiment.Runner(
     coverage_problem=coverage_problem,
-    enable_plotting=True,  # Shows real-time visualization
-    agents=agents
+    enable_plotting=True,  # Plots the routes after solving
+    agents=agents,
+    algorithm="CBBA",  # or "ACBBA" or "PI"
 )
 
 # Solve and get results
-experiment.solve()
+converged = experiment.solve()
 compute_time, iterations, path_lengths, task_lengths, path_costs, rewards, routes, max_cost = experiment.evaluateSolution()
 print(f"Computation time: {compute_time:.3f} seconds")
 print(f"Total route length: {sum(path_lengths.values()):.2f}")
@@ -143,10 +145,11 @@ tasks = [
 ### Agent Configuration
 ```python
 agent = Agent.config(
-    0,                             # Unique agent identifier
-    [(0, 0)],                      # Starting position [x, y]
-    1000,                          # Maximum travel distance
-    max_velocity=10                # Maximum speed
+    0,                             # Unique agent identifier (any hashable, comparable id)
+    (0, 0),                        # Starting position (x, y), also where the route ends
+    1000,                          # Capacity: time budget of the whole route in seconds
+    max_velocity=10,               # m/s (default 3)
+    max_acceleration=1,            # m/s^2 (default 1)
 )
 ```
 
@@ -154,10 +157,37 @@ agent = Agent.config(
 ```python
 task = Task.TrajectoryTask(
     id=0,                          # Unique task identifier
-    trajectory=line_geometry,      # Shapely LineString
-    reward=100                     # Task completion reward
+    trajectory=line_geometry,      # Shapely LineString, can be executed in either direction
+    reward=100,                    # Task completion reward
+    start_time=0,                  # Earliest start (s), 0 = none: an early agent waits
+    end_time=0,                    # Deadline for starting the task (s), 0 = none
+    duration=0,                    # Extra time spent at the task on top of traversing it (s)
 )
+point_task = Task.PointTask(1, shapely.Point(5, 5), reward=10)  # a task at a single location
 ```
+
+### Time Model
+- Travelling a distance takes the rest-to-rest time of a trapezoidal velocity profile with the agent's `max_velocity` and `max_acceleration`; with restricted areas, the distance is the shortest path around them.
+- Executing a task takes the time to traverse its trajectory plus its `duration`.
+- A route starts and ends at the agent's position; its total time (travel, execution and waiting) must not exceed the agent's `capacity`.
+- The reward of a task is discounted by the time at which it is started: `reward * Lambda ** (start / capacity)`.
+
+### Runner Options
+```python
+runner = Experiment.Runner(
+    coverage_problem, agents,
+    algorithm="CBBA",              # "CBBA", "ACBBA" or "PI"
+    communication_graph=None,      # n x n adjacency matrix in the order of `agents`, default: everyone talks to everyone
+    Lambda=None,                   # reward discount factor, default: the algorithm's default
+    export_directory=None,         # write routes.json, transport.json and tasks.json there after solving
+)
+converged = runner.solve(
+    max_iterations=1000,           # rounds of bundle building and consensus
+    parallel=False,                # build the agents' bundles in worker processes (pays off for large problems)
+)
+runner.add_tasks(new_tasks)        # add tasks; the next solve() continues from the current allocation
+```
+The runner stops when a full round of bundle building and consensus no longer changes the allocation. Nothing is written to disk unless `export_directory` is given (or `runner.export(directory)` is called).
 
 ### Coverage Problem
 ```python
@@ -175,26 +205,27 @@ The `evaluateSolution()` method returns a tuple with:
 2. **Algorithm iterations**
 3. **Path lengths** (dictionary: agent_id -> total path length)
 4. **Task lengths** (dictionary: agent_id -> total task length covered)
-5. **Path costs** (dictionary: agent_id -> total travel cost)
+5. **Path costs** (dictionary: agent_id -> total route time in seconds)
 6. **Rewards** (dictionary: agent_id -> total rewards collected)
 7. **Route assignments** (dictionary: agent_id -> coordinate list of full route)
 8. **Maximum route cost** (bottleneck agent cost)
 
 ## 🎨 Visualization
 
-Enable real-time visualization by setting `enable_plotting=True` in the experiment runner. This shows:
+Enable visualization by setting `enable_plotting=True` in the experiment runner (or call `runner.plot_solution()` after solving). This shows:
 - Environment boundaries and obstacles
-- Task locations and assignments
-- Agent paths and positions
-- Real-time algorithm progress
+- Task locations
+- Agent positions and their routes, including the travel around obstacles
 
 ## 🏗️ Architecture
 
-TrajAllocPy implements the CBBA algorithm with these key components:
+TrajAllocPy has these key components:
 
-- **Agent**: Individual robot with position, capacity, and capabilities
+- **CBBA / ACBBA / PI**: The allocation algorithms; all share the agent state and the route model of `Agent`
+- **Agent**: Agent configuration, the route/cost model and the shared agent state
 - **Task**: Trajectory segment with location, reward, and requirements  
 - **CoverageProblem**: Environment definition with boundaries and obstacles
+- **Environment**: Obstacle-aware travel distances, computed in one batch for all task endpoints
 - **Experiment.Runner**: Algorithm execution and visualization manager
 
 ## 📈 Performance Tips
@@ -202,6 +233,7 @@ TrajAllocPy implements the CBBA algorithm with these key components:
 - **Task Density**: More tasks than agents generally leads to better solutions
 - **Agent Capacity**: Higher capacity allows longer routes but may reduce parallelism
 - **Environment Complexity**: Simple convex environments solve faster
+- **Parallelism**: `solve(parallel=True)` builds the bundles in worker processes; this pays off for problems with many tasks
 - **Visualization**: Disable plotting (`enable_plotting=False`) for faster computation
 
 ## 🔬 Research & Citations

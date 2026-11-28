@@ -8,10 +8,8 @@ import geojson
 import numpy as np
 import shapely
 from shapely import geometry
-from shapely.affinity import scale, translate
-from shapely.ops import transform
 
-from trajallocpy import Agent, CoverageProblem, Experiment, Task, Utility
+from trajallocpy import Agent, CoverageProblem, Experiment, Task
 
 
 def saveResults(experiment_title, results, directory="experiments/"):
@@ -110,9 +108,8 @@ def run_experiment(experiment_title, n_agents, capacity, show_plots, debug, resu
         tasks=task_list,
     )
 
-    initial = cp.generate_random_point_in_problem().coords.xy
-    agent_list = [Agent.config(id, cp.generate_random_point_in_problem().coords.xy, capacity, max_velocity=10) for id in range(n_agents)]
-    exp = Experiment.Runner(coverage_problem=cp, enable_plotting=show_plots, agents=agent_list)
+    agent_list = [Agent.config(id, tuple(cp.generate_random_point_in_problem().coords[0]), capacity, max_velocity=10) for id in range(n_agents)]
+    exp = Experiment.Runner(coverage_problem=cp, enable_plotting=show_plots, agents=agent_list, export_directory="." if export else None)
 
     exp.solve(profiling_enabled=False, debug=debug)
 
@@ -154,8 +151,7 @@ if __name__ == "__main__":
     parser.add_argument("--experiment_name", type=str, help="The name of the experiment")
     parser.add_argument("--n_robots", type=int, help="The number of robots to include")
     parser.add_argument("--capacity", type=int, help="The capacity of the robots given in minutes")
-    parser.add_argument("--point_estimation", default=False, type=bool, help="Bool for wether to use point estimation")
-    parser.add_argument("--show_plots", default=False, type=bool, help="whether to show plots")
+    parser.add_argument("--show_plots", action="store_true", help="whether to show plots")
     args = parser.parse_args()
     if len(sys.argv) > 1:
         main(

@@ -3,4 +3,4 @@ init:
 	pip install -r requirements.txt
 
 test:
-	nosetests tests
+	python -m pytest tests

@@ -21,8 +21,6 @@ setup(
         "numpy",
         "shapely",
         "geojson",
-        "scipy",
-        "networkx",
         "matplotlib",
         "extremitypathfinder[numba,shapely]>=4,<5",
     ],
